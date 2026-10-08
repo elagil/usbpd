@@ -11,6 +11,9 @@ pub use crate::sink::epr_device_policy_manager::EprDevicePolicyManager;
 use crate::units::Power;
 use crate::{DataRole, SwapType};
 
+/// Payload of a vendor defined message.
+pub type VdmObjects = heapless::Vec<u32, 7>;
+
 /// Events that the device policy manager can send to the policy engine.
 #[derive(Debug)]
 pub enum Event {
@@ -44,6 +47,8 @@ pub enum Event {
     ExitEprMode,
     /// Request a certain power level.
     RequestPower(request::PowerSource),
+    /// Send a vendor defined message.
+    SendVdm(VdmObjects),
     /// Indicate that a Vconn swap needs to be done
     RequestVconnSwap,
     /// DRP Request that a data role swap be done
@@ -141,6 +146,15 @@ pub trait DevicePolicyManager {
     fn sink_capabilities(&self) -> sink_capabilities::SinkCapabilities {
         // Default: 5V @ 100mA (1A = 100 * 10mA)
         sink_capabilities::SinkCapabilities::new_vsafe5v_only(100)
+    }
+
+    /// A vendor defined message was received in the ready state.
+    ///
+    /// `objects` holds the VDM header first, then the VDOs. Return the objects to
+    /// send back (VDM header first), or `None` to answer with Not_Supported, which
+    /// is the default.
+    fn vdm(&mut self, _objects: &[u32]) -> impl Future<Output = Option<VdmObjects>> {
+        async { None }
     }
 
     /// Evaluate whether a vconn swap can be done by the device or not.
