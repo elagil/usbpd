@@ -5,6 +5,13 @@ All notable changes to the `usbpd` and `usbpd-traits` crates are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `Sink::with_soft_reset_on_wait_cap_timeout`: on a `SinkWaitCapTimer` timeout, send Soft_Reset once before the
+  Hard Reset. Off by default.
+
 ## [3.1.0] — `usbpd`
 
 ### Added

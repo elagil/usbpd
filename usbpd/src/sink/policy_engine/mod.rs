@@ -165,6 +165,10 @@ pub struct Sink<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm> {
     get_source_cap_pending: bool,
     dual_role: bool,
     vconn_source: bool,
+    /// Try a Soft_Reset once before the Hard Reset on SinkWaitCapTimer timeout.
+    soft_reset_on_wait_cap_timeout: bool,
+    /// The Soft_Reset was tried since Source_Capabilities last arrived.
+    wait_cap_soft_reset_tried: bool,
 
     _timer: PhantomData<TIMER>,
 }
@@ -207,6 +211,8 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm> Sink<DRIVER, TIMER, DPM> {
             get_source_cap_pending: false,
             dual_role: false,
             vconn_source: false,
+            soft_reset_on_wait_cap_timeout: false,
+            wait_cap_soft_reset_tried: false,
             _timer: PhantomData,
         }
     }
@@ -224,8 +230,23 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm> Sink<DRIVER, TIMER, DPM> {
             get_source_cap_pending: false,
             dual_role: true,
             vconn_source: false,
+            soft_reset_on_wait_cap_timeout: false,
+            wait_cap_soft_reset_tried: false,
             _timer: PhantomData,
         }
+    }
+
+    /// On a SinkWaitCapTimer timeout, send Soft_Reset once before falling back to
+    /// the Hard Reset that PD 3.2 Sec. 8.3.3.3.3 requires. Off by default.
+    ///
+    /// A sink that restarts (e.g. its MCU resets) while the source keeps an
+    /// explicit contract waits for Source_Capabilities that the source does not
+    /// resend. The Hard Reset then removes VBUS, which power-cycles a sink that
+    /// runs from it. A Soft_Reset makes the source send its capabilities again
+    /// without changing VBUS.
+    pub fn with_soft_reset_on_wait_cap_timeout(mut self, enabled: bool) -> Self {
+        self.soft_reset_on_wait_cap_timeout = enabled;
+        self
     }
 
     /// Set a new driver when re-attached.
@@ -305,9 +326,15 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm> Sink<DRIVER, TIMER, DPM> {
                         ProtocolError::TransmitRetriesExceeded(_),
                     ) => Some(State::ErrorRecovery),
 
-                    // Per PD 3.2 Sec. 8.3.3.3.3: SinkWaitCapTimer timeout triggers Hard Reset.
+                    // Per PD 3.2 Sec. 8.3.3.3.3: SinkWaitCapTimer timeout triggers Hard Reset,
+                    // optionally preceded by one Soft_Reset (see `with_soft_reset_on_wait_cap_timeout`).
                     (_, State::WaitForCapabilities, ProtocolError::RxError(RxError::ReceiveTimeout)) => {
-                        Some(State::HardReset)
+                        if self.soft_reset_on_wait_cap_timeout && !self.wait_cap_soft_reset_tried {
+                            self.wait_cap_soft_reset_tried = true;
+                            Some(State::SendSoftReset)
+                        } else {
+                            Some(State::HardReset)
+                        }
                     }
 
                     // Per PD 3.2 Sec. 8.3.3.3.5: SenderResponseTimer timeout triggers Hard Reset.
@@ -427,6 +454,7 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm> Sink<DRIVER, TIMER, DPM> {
                 self.source_capabilities = Some(capabilities.clone());
 
                 self.hard_reset_counter.reset();
+                self.wait_cap_soft_reset_tried = false;
 
                 let request = self
                     .device_policy_manager
