@@ -638,3 +638,47 @@ async fn test_epr_mode_entry_unknown_payload_soft_resets() {
         policy_engine.state
     );
 }
+
+/// Without the option, a SinkWaitCapTimer timeout goes straight to Hard Reset.
+#[tokio::test]
+async fn test_wait_cap_timeout_hard_resets_by_default() {
+    let mut policy_engine = Sink::<DummyDriver<MAX_DATA_MESSAGE_SIZE>, DummyTimer, DummySinkDevice>::new(
+        DummyDriver::new(),
+        DummySinkDevice {},
+    );
+    policy_engine.state = State::WaitForCapabilities;
+
+    policy_engine.run_step().await.unwrap();
+    assert!(
+        matches!(policy_engine.state, State::HardReset),
+        "{:?}",
+        policy_engine.state
+    );
+}
+
+/// With the option, the first timeout tries a Soft_Reset and a second one escalates to Hard Reset.
+#[tokio::test]
+async fn test_wait_cap_timeout_soft_resets_once() {
+    let mut policy_engine = Sink::<DummyDriver<MAX_DATA_MESSAGE_SIZE>, DummyTimer, DummySinkDevice>::new(
+        DummyDriver::new(),
+        DummySinkDevice {},
+    )
+    .with_soft_reset_on_wait_cap_timeout(true);
+    policy_engine.state = State::WaitForCapabilities;
+
+    policy_engine.run_step().await.unwrap();
+    assert!(
+        matches!(policy_engine.state, State::SendSoftReset),
+        "{:?}",
+        policy_engine.state
+    );
+
+    // The Soft_Reset was accepted, but the source still sends no capabilities.
+    policy_engine.state = State::WaitForCapabilities;
+    policy_engine.run_step().await.unwrap();
+    assert!(
+        matches!(policy_engine.state, State::HardReset),
+        "{:?}",
+        policy_engine.state
+    );
+}
