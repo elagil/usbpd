@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Sink::with_soft_reset_on_wait_cap_timeout`: on a `SinkWaitCapTimer` timeout, send Soft_Reset once before the
+  Hard Reset. This deviates from the PD specification and is off by default.
+
 ### Changed
 
 - Updated `uom-ng` to 0.40. Applications that pass quantities to or from `usbpd` should use the same 0.40.x dependency.
