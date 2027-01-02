@@ -1,5 +1,6 @@
 //! Policy engine for the implementation of a sink.
 use core::marker::PhantomData;
+use core::pin::pin;
 
 use embassy_futures::select::{Either, Either3, select, select3};
 use usbpd_traits::Driver;
@@ -16,6 +17,7 @@ use crate::protocol_layer::message::data::request::PowerSource;
 #[cfg(feature = "epr")]
 use crate::protocol_layer::message::data::sink_capabilities::SinkCapabilities;
 use crate::protocol_layer::message::data::source_capabilities::{Kind, SourceCapabilities};
+use crate::protocol_layer::message::data::vendor_defined::{VdmCommand, VdmHeader, VdmHeaderStructured, VdmObjects};
 use crate::protocol_layer::message::data::{Data, PdoKind, request};
 use crate::protocol_layer::message::extended::Extended;
 #[cfg(any(feature = "epr", test))]
@@ -74,6 +76,7 @@ pub(crate) enum State {
     HardResetReceived,
     TransitionToDefault,
     GetSinkCap,
+    Discover(VdmHeaderStructured),
     WaitNewCapabilities,
     /// PD 3.2 Sec. 8.3.3.3.11 source EPR keep-alive. Only used in EPR mode.
     #[cfg(feature = "epr")]
@@ -540,6 +543,7 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SourceDpm> Source<DRIVER, TIMER, DPM> {
                         Event::None => State::Ready,
                         Event::UpdatedSourceCapabilities => State::SendCapabilities,
                         Event::RequestSinkCapabilities => State::GetSinkCap,
+                        Event::Discover(request) => State::Discover(request),
                         Event::RequestSourceCapabilities => State::DrpGetSourceCap(Mode::Spr),
                         #[cfg(feature = "epr")]
                         Event::RequestEprSourceCapabilities => State::DrpGetSourceCap(Mode::Epr),
@@ -648,6 +652,7 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SourceDpm> Source<DRIVER, TIMER, DPM> {
 
                 State::Startup { role_swap: false }
             }
+            State::Discover(request) => self.discover(*request).await?,
             // PD 3.2 Sec. 8.3.3.2.12 (PE_SRC_Get_Sink_Cap):
             State::GetSinkCap => {
                 // Due to request from DPM, request capabilities from Attached Sink
@@ -1215,8 +1220,59 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SourceDpm> Source<DRIVER, TIMER, DPM> {
         epr::execute_epr_state(self, state).await
     }
 
+    async fn discover(&mut self, request: VdmHeaderStructured) -> Result<State, Error> {
+        self.protocol_layer
+            .transmit_vendor_defined((VdmHeader::Structured(request), VdmObjects::new()))
+            .await?;
+
+        let mut next = State::Ready;
+        let mut deadline = pin!(TimerType::get_timer::<TIMER>(TimerType::VDMResponse));
+        let response = loop {
+            let message = match select(deadline.as_mut(), self.protocol_layer.receive_message()).await {
+                Either::First(()) => break None,
+                Either::Second(Err(ProtocolError::RxError(RxError::ReceiveTimeout | RxError::ParseError(_)))) => {
+                    break None;
+                }
+                Either::Second(result) => result?,
+            };
+            match message.payload {
+                Some(Payload::Data(Data::VendorDefined((VdmHeader::Structured(reply), vdos))))
+                    if reply.is_response() =>
+                {
+                    // A stale reply must not complete this request or extend its deadline.
+                    if reply.standard_or_vid() == request.standard_or_vid()
+                        && reply.command() == request.command()
+                        && reply.object_position() == 0
+                    {
+                        break Some((reply, vdos));
+                    }
+                }
+                _ => {
+                    // A sink can request power while an optional query is outstanding.
+                    next = match message.header.message_type() {
+                        MessageType::Control(
+                            ControlMessageType::Reject | ControlMessageType::NotSupported | ControlMessageType::Wait,
+                        ) => State::Ready,
+                        _ => self.match_message_to_state(message).await?,
+                    };
+                    break None;
+                }
+            }
+        };
+        self.device_policy_manager.inform(Info::Discovery(response)).await;
+        Ok(next)
+    }
+
     async fn match_message_to_state(&mut self, message: Message) -> Result<State, Error> {
         let state = match message.header.message_type() {
+            MessageType::Data(DataMessageType::VendorDefined) => match message.payload {
+                Some(Payload::Data(Data::VendorDefined((VdmHeader::Structured(header), _))))
+                    if header.command() == VdmCommand::Attention || header.is_response() =>
+                {
+                    State::Ready
+                }
+                _ => State::SendNotSupported,
+            },
             MessageType::Data(DataMessageType::Request) => {
                 if self.mode != Mode::Spr {
                     return Err(Error::Protocol(ProtocolError::RxError(RxError::HardReset)));

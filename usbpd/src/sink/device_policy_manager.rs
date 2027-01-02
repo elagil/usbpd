@@ -4,6 +4,7 @@
 //! or renegotiate the power contract.
 use core::future::Future;
 
+use crate::protocol_layer::message::data::vendor_defined::{Vdm, VdmHeader};
 use crate::protocol_layer::message::data::{request, sink_capabilities, source_capabilities};
 #[cfg(feature = "epr")]
 pub use crate::sink::epr_device_policy_manager::EprDevicePolicyManager;
@@ -44,6 +45,12 @@ pub enum Event {
     ExitEprMode,
     /// Request a certain power level.
     RequestPower(request::PowerSource),
+    /// Send a vendor defined message, such as a DisplayPort Attention.
+    ///
+    /// Per PD 3.2 Sec. 6.6.16.1, a PD 3.x sink must wait for Rp to indicate
+    /// `SinkTxOK` before initiating an AMS. The `Driver` trait does not expose Rp
+    /// sensing, so check Rp before returning this event from [`DevicePolicyManager::get_event`].
+    SendVdm(Vdm),
     /// Indicate that a Vconn swap needs to be done
     RequestVconnSwap,
     /// DRP Request that a data role swap be done
@@ -141,6 +148,13 @@ pub trait DevicePolicyManager {
     fn sink_capabilities(&self) -> sink_capabilities::SinkCapabilities {
         // Default: 5V @ 100mA (1A = 100 * 10mA)
         sink_capabilities::SinkCapabilities::new_vsafe5v_only(100)
+    }
+
+    /// Handle a vendor defined message in Ready. The VDOs exclude the header.
+    ///
+    /// Return a reply or `None` to send `Not_Supported` (the default).
+    fn vdm(&mut self, _header: &VdmHeader, _vdos: &[u32]) -> impl Future<Output = Option<Vdm>> {
+        async { None }
     }
 
     /// Evaluate whether a vconn swap can be done by the device or not.

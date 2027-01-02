@@ -7,8 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Sinks can reply to vendor defined messages through `DevicePolicyManager::vdm` and initiate them with `Event::SendVdm`.
+- Sources can query a port partner's identity, SVIDs and modes through `Event::Discover` and `Info::Discovery`.
+
 ### Changed
 
+- `Data::VendorDefined` holds a header and up to 6 VDOs. Unknown command codes are preserved in `VdmCommand::Unknown`.
+  Update exhaustive matches on the command, event and source info enums.
 - Updated `uom-ng` to 0.40. Applications that pass quantities to or from `usbpd` should use the same 0.40.x dependency.
 
 ## [3.1.0] — `usbpd`

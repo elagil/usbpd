@@ -13,6 +13,7 @@ use self::epr::EprState;
 use crate::protocol_layer::message::Payload;
 use crate::protocol_layer::message::data::request::PowerSource;
 use crate::protocol_layer::message::data::source_capabilities::SourceCapabilities;
+use crate::protocol_layer::message::data::vendor_defined::Vdm;
 use crate::protocol_layer::message::data::{Data, request};
 #[cfg(feature = "epr")]
 use crate::protocol_layer::message::extended;
@@ -63,6 +64,7 @@ enum State {
     Ready(bool),
     SendNotSupported,
     NotSupportedReceived,
+    SendVdm(Vdm),
     SendSoftReset,
     SoftReset,
     HardReset,
@@ -587,6 +589,14 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm> Sink<DRIVER, TIMER, DPM> {
                                 // Handle source exit notification.
                                 State::EprMode(EprState::ExitReceived)
                             }
+                            MessageType::Data(DataMessageType::VendorDefined) => match &message.payload {
+                                Some(Payload::Data(Data::VendorDefined((header, vdos)))) => self
+                                    .device_policy_manager
+                                    .vdm(header, vdos)
+                                    .await
+                                    .map_or(State::SendNotSupported, State::SendVdm),
+                                _ => State::SendNotSupported,
+                            },
                             MessageType::Control(ControlMessageType::PrSwap) => match self.dual_role {
                                 true => State::DrpSwap(SwapState::Power(PowerRoleSwap::Evaluate)),
                                 false => State::SendNotSupported,
@@ -637,6 +647,7 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm> Sink<DRIVER, TIMER, DPM> {
                         #[cfg(feature = "epr")]
                         Event::ExitEprMode => State::EprMode(EprState::SendExit),
                         Event::RequestPower(power_source) => State::SelectCapability(power_source),
+                        Event::SendVdm(vdm) => State::SendVdm(vdm),
                         Event::RequestVconnSwap => State::VconnSwap(VcsState::SendSwap),
                         Event::FastPowerRoleSwap => {
                             if self.dual_role {
@@ -680,6 +691,11 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm> Sink<DRIVER, TIMER, DPM> {
                 self.device_policy_manager
                     .inform(&source_caps, Info::NotSupportedReceived)
                     .await;
+                State::Ready(false)
+            }
+            State::SendVdm(vdm) => {
+                self.protocol_layer.transmit_vendor_defined(vdm.clone()).await?;
+
                 State::Ready(false)
             }
             State::SendSoftReset => {

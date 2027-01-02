@@ -19,6 +19,7 @@ use core::marker::PhantomData;
 use embassy_futures::select::{Either, select};
 use heapless::{Deque, Vec};
 use message::Message;
+use message::data::vendor_defined::Vdm;
 use message::data::{Data, request};
 #[cfg(any(feature = "epr", test))]
 use message::extended::extended_control::ExtendedControlMessageType;
@@ -707,11 +708,14 @@ impl<DRIVER: Driver, TIMER: Timer> ProtocolLayer<DRIVER, TIMER> {
                         ) {
                             continue;
                         }
-                        return if message_types.contains(&message.header.message_type()) {
-                            Ok(message)
-                        } else {
-                            Err(ProtocolError::UnexpectedMessage)
-                        };
+                        if message_types.contains(&message.header.message_type()) {
+                            return Ok(message);
+                        }
+                        // A reply to an earlier discovery can arrive during a new exchange.
+                        if message.is_vdm_response() {
+                            continue;
+                        }
+                        return Err(ProtocolError::UnexpectedMessage);
                     }
                     Err(RxError::ParseError(err)) => {
                         // Per PD 3.2 Sec. 6.6.1, a corrupt header is dropped.
@@ -842,6 +846,18 @@ impl<DRIVER: Driver, TIMER: Timer> ProtocolLayer<DRIVER, TIMER> {
                 }
             }
         }
+    }
+
+    /// Transmit a Vendor_Defined message.
+    pub async fn transmit_vendor_defined(&mut self, vdm: Vdm) -> Result<(), ProtocolError> {
+        let header = Header::new_data(
+            self.default_header,
+            self.counters.tx_message,
+            DataMessageType::VendorDefined,
+            (1 + vdm.1.len()) as u8,
+        );
+        self.transmit(Message::new_with_data(header, Data::VendorDefined(vdm)))
+            .await
     }
 
     /// Transmit sink capabilities in response to Get_Sink_Cap.

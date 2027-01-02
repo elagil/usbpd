@@ -109,10 +109,11 @@ fn simulate_epr_keep_alive_ack<DPM: SinkDpm>(
 
 #[tokio::test]
 async fn test_negotiation() {
-    // Instantiated in `Discovery` state
-    let driver = DummyDriver::new();
-    let device = DummySinkDevice {};
-    let mut policy_engine = Sink::new(driver, device);
+    ready_sink(DummySinkDevice {}).await;
+}
+
+async fn ready_sink<D: SinkDpm>(device: D) -> Sink<DummyDriver<MAX_DATA_MESSAGE_SIZE>, DummyTimer, D> {
+    let mut policy_engine = Sink::new(DummyDriver::new(), device);
 
     // Provide capabilities
     policy_engine
@@ -163,6 +164,13 @@ async fn test_negotiation() {
         good_crc.header.message_type(),
         MessageType::Control(ControlMessageType::GoodCRC)
     ));
+    let ps_rdy_ack = Message::from_bytes(&policy_engine.protocol_layer.driver().probe_transmitted_data()).unwrap();
+    assert_eq!(
+        ps_rdy_ack.header.message_type(),
+        MessageType::Control(ControlMessageType::GoodCRC)
+    );
+    assert_eq!(ps_rdy_ack.header.message_id(), 2);
+    policy_engine
 }
 
 #[tokio::test]
@@ -637,4 +645,80 @@ async fn test_epr_mode_entry_unknown_payload_soft_resets() {
         "malformed EPR_Mode payload must transition to SendSoftReset, got {:?}",
         policy_engine.state
     );
+}
+
+#[tokio::test]
+async fn sink_replies_to_a_vdm_and_can_send_attention() {
+    use crate::protocol_layer::message::data::source_capabilities::SourceCapabilities;
+    use crate::protocol_layer::message::data::vendor_defined::{Vdm, VdmHeader, VdmObjects};
+    use crate::sink::device_policy_manager::{
+        DevicePolicyManager, DrpDevicePolicyManager, EprDevicePolicyManager, Event,
+    };
+
+    struct Display;
+    impl DrpDevicePolicyManager for Display {}
+    impl EprDevicePolicyManager for Display {}
+    impl SinkDpm for Display {}
+    impl DevicePolicyManager for Display {
+        async fn vdm(&mut self, header: &VdmHeader, vdos: &[u32]) -> Option<Vdm> {
+            let VdmHeader::Structured(header) = header else {
+                panic!()
+            };
+            assert_eq!(header.0, 0xff01_8110);
+            assert_eq!(vdos, &[1]);
+            Some((VdmHeader::from(0xff01_8150), VdmObjects::from_slice(&[2]).unwrap()))
+        }
+
+        async fn get_event(&mut self, _: &SourceCapabilities) -> Event {
+            Event::SendVdm((VdmHeader::from(0xff01_8106), VdmObjects::from_slice(&[0x82]).unwrap()))
+        }
+    }
+
+    let mut sink = ready_sink(Display).await;
+    // DisplayPort Status request, object position 1.
+    sink.protocol_layer
+        .driver()
+        .inject_received_data(&[0xaf, 0x27, 0x10, 0x81, 1, 0xff, 1, 0, 0, 0]);
+    sink.run_step().await.unwrap();
+    let ack = sink.protocol_layer.driver().probe_transmitted_data();
+    assert_eq!(
+        Message::from_bytes(&ack).unwrap().header.message_type(),
+        MessageType::Control(ControlMessageType::GoodCRC)
+    );
+
+    for (id, command, status) in [(1, 0x50, 2), (2, 0x06, 0x82)] {
+        if id == 2 {
+            sink.run_step().await.unwrap(); // DPM requests Attention.
+        }
+        simulate_source_control_message(&mut sink, ControlMessageType::GoodCRC, id);
+        sink.run_step().await.unwrap();
+        let frame = sink.protocol_layer.driver().probe_transmitted_data();
+        assert_eq!(
+            &frame[..],
+            &[0x8f, 0x20 | (id << 1), command, 0x81, 1, 0xff, status, 0, 0, 0]
+        );
+        assert!(matches!(sink.state, State::Ready(false)));
+    }
+}
+
+#[tokio::test]
+async fn sink_rejects_unhandled_and_truncated_vdms() {
+    // Discover Identity, then a short header and a missing second object.
+    for (frame, malformed) in [
+        (&[0xaf, 0x17, 1, 0x80, 0, 0xff][..], false),
+        (&[0xaf, 0x17, 1, 0x80], true),
+        (&[0xaf, 0x27, 1, 0x80, 0, 0xff], true),
+    ] {
+        assert_eq!(
+            matches!(
+                Message::from_bytes(frame).unwrap().payload,
+                Some(Payload::Data(Data::Unknown))
+            ),
+            malformed
+        );
+        let mut sink = ready_sink(DummySinkDevice {}).await;
+        sink.protocol_layer.driver().inject_received_data(frame);
+        sink.run_step().await.unwrap();
+        assert!(matches!(sink.state, State::SendNotSupported));
+    }
 }
