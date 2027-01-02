@@ -19,6 +19,7 @@ use core::marker::PhantomData;
 use embassy_futures::select::{Either, select};
 use heapless::{Deque, Vec};
 use message::Message;
+use message::data::vendor_defined::Vdm;
 use message::data::{Data, request};
 #[cfg(any(feature = "epr", test))]
 use message::extended::extended_control::ExtendedControlMessageType;
@@ -102,9 +103,6 @@ pub enum TxError {
     /// AVS voltage LSB 2 bits must be zero per PD 3.2 Tab. 6.26.
     #[error("AVS voltage alignment invalid")]
     AvsVoltageAlignmentInvalid,
-    /// A Vendor_Defined message needs at least the VDM header.
-    #[error("vendor defined message without VDM header")]
-    EmptyVendorDefined,
 }
 
 #[derive(Debug)]
@@ -840,11 +838,7 @@ impl<DRIVER: Driver, TIMER: Timer> ProtocolLayer<DRIVER, TIMER> {
             match self.transmit_inner(&buffer[..offset]).await {
                 Ok(_) => self.wait_for_good_crc().await,
                 Err(TxError::HardReset) => Err(RxError::HardReset),
-                Err(
-                    TxError::UnchunkedExtendedMessagesNotSupported
-                    | TxError::AvsVoltageAlignmentInvalid
-                    | TxError::EmptyVendorDefined,
-                ) => {
+                Err(TxError::UnchunkedExtendedMessagesNotSupported | TxError::AvsVoltageAlignmentInvalid) => {
                     unreachable!("validation should happen before transmit_inner")
                 }
             }
@@ -852,23 +846,15 @@ impl<DRIVER: Driver, TIMER: Timer> ProtocolLayer<DRIVER, TIMER> {
     }
 
     /// Transmit a Vendor_Defined message.
-    ///
-    /// `objects` holds the VDM header first, then up to six VDOs.
-    pub async fn transmit_vendor_defined(&mut self, objects: &[u32]) -> Result<(), ProtocolError> {
-        let Some((&vdm_header, vdos)) = objects.split_first() else {
-            return Err(TxError::EmptyVendorDefined.into());
-        };
-        let vdos: heapless::Vec<u32, 7> = vdos.iter().copied().take(6).collect();
-
+    pub async fn transmit_vendor_defined(&mut self, vdm: Vdm) -> Result<(), ProtocolError> {
         let header = Header::new_data(
             self.default_header,
             self.counters.tx_message,
             DataMessageType::VendorDefined,
-            (1 + vdos.len()) as u8,
+            (1 + vdm.1.len()) as u8,
         );
-
-        let data = Data::VendorDefined((message::data::vendor_defined::VdmHeader::from(vdm_header), vdos));
-        self.transmit(Message::new_with_data(header, data)).await
+        self.transmit(Message::new_with_data(header, Data::VendorDefined(vdm)))
+            .await
     }
 
     /// Transmit sink capabilities in response to Get_Sink_Cap.

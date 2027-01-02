@@ -4,15 +4,13 @@
 //! or renegotiate the power contract.
 use core::future::Future;
 
+use crate::protocol_layer::message::data::vendor_defined::{Vdm, VdmHeader};
 use crate::protocol_layer::message::data::{request, sink_capabilities, source_capabilities};
 #[cfg(feature = "epr")]
 pub use crate::sink::epr_device_policy_manager::EprDevicePolicyManager;
 #[cfg(feature = "epr")]
 use crate::units::Power;
 use crate::{DataRole, SwapType};
-
-/// Payload of a vendor defined message.
-pub type VdmObjects = heapless::Vec<u32, 7>;
 
 /// Events that the device policy manager can send to the policy engine.
 #[derive(Debug)]
@@ -47,8 +45,9 @@ pub enum Event {
     ExitEprMode,
     /// Request a certain power level.
     RequestPower(request::PowerSource),
-    /// Send a vendor defined message.
-    SendVdm(VdmObjects),
+    /// Send a vendor defined message, such as a DisplayPort Attention.
+    /// For PD 3.x, wait for `SinkTxOK` before returning this event from `get_event`.
+    SendVdm(Vdm),
     /// Indicate that a Vconn swap needs to be done
     RequestVconnSwap,
     /// DRP Request that a data role swap be done
@@ -148,12 +147,10 @@ pub trait DevicePolicyManager {
         sink_capabilities::SinkCapabilities::new_vsafe5v_only(100)
     }
 
-    /// A vendor defined message was received in the ready state.
+    /// Handle a vendor defined message in Ready. The VDOs exclude the header.
     ///
-    /// `objects` holds the VDM header first, then the VDOs. Return the objects to
-    /// send back (VDM header first), or `None` to answer with Not_Supported, which
-    /// is the default.
-    fn vdm(&mut self, _objects: &[u32]) -> impl Future<Output = Option<VdmObjects>> {
+    /// Return a reply or `None` to send `Not_Supported` (the default).
+    fn vdm(&mut self, _header: &VdmHeader, _vdos: &[u32]) -> impl Future<Output = Option<Vdm>> {
         async { None }
     }
 

@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 use embassy_futures::select::{Either3, select3};
 use usbpd_traits::Driver;
 
-use super::device_policy_manager::{Event, Info, SinkDpm, VdmObjects};
+use super::device_policy_manager::{Event, Info, SinkDpm};
 use crate::counters::Counter;
 #[cfg(feature = "epr")]
 pub(crate) mod epr;
@@ -13,6 +13,7 @@ use self::epr::EprState;
 use crate::protocol_layer::message::Payload;
 use crate::protocol_layer::message::data::request::PowerSource;
 use crate::protocol_layer::message::data::source_capabilities::SourceCapabilities;
+use crate::protocol_layer::message::data::vendor_defined::Vdm;
 use crate::protocol_layer::message::data::{Data, request};
 #[cfg(feature = "epr")]
 use crate::protocol_layer::message::extended;
@@ -63,7 +64,7 @@ enum State {
     Ready(bool),
     SendNotSupported,
     NotSupportedReceived,
-    SendVdm(VdmObjects),
+    SendVdm(Vdm),
     SendSoftReset,
     SoftReset,
     HardReset,
@@ -588,20 +589,14 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm> Sink<DRIVER, TIMER, DPM> {
                                 // Handle source exit notification.
                                 State::EprMode(EprState::ExitReceived)
                             }
-                            MessageType::Data(DataMessageType::VendorDefined) => {
-                                let Some(Payload::Data(Data::VendorDefined((vdm_header, vdos)))) = &message.payload
-                                else {
-                                    unreachable!()
-                                };
-                                let mut objects = VdmObjects::new();
-                                let _ = objects.push(u32::from(*vdm_header));
-                                let _ = objects.extend_from_slice(vdos);
-
-                                match self.device_policy_manager.vdm(&objects).await {
-                                    Some(reply) => State::SendVdm(reply),
-                                    None => State::SendNotSupported,
-                                }
-                            }
+                            MessageType::Data(DataMessageType::VendorDefined) => match &message.payload {
+                                Some(Payload::Data(Data::VendorDefined((header, vdos)))) => self
+                                    .device_policy_manager
+                                    .vdm(header, vdos)
+                                    .await
+                                    .map_or(State::SendNotSupported, State::SendVdm),
+                                _ => State::SendNotSupported,
+                            },
                             MessageType::Control(ControlMessageType::PrSwap) => match self.dual_role {
                                 true => State::DrpSwap(SwapState::Power(PowerRoleSwap::Evaluate)),
                                 false => State::SendNotSupported,
@@ -652,7 +647,7 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm> Sink<DRIVER, TIMER, DPM> {
                         #[cfg(feature = "epr")]
                         Event::ExitEprMode => State::EprMode(EprState::SendExit),
                         Event::RequestPower(power_source) => State::SelectCapability(power_source),
-                        Event::SendVdm(objects) => State::SendVdm(objects),
+                        Event::SendVdm(vdm) => State::SendVdm(vdm),
                         Event::RequestVconnSwap => State::VconnSwap(VcsState::SendSwap),
                         Event::FastPowerRoleSwap => {
                             if self.dual_role {
@@ -698,8 +693,8 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm> Sink<DRIVER, TIMER, DPM> {
                     .await;
                 State::Ready(false)
             }
-            State::SendVdm(objects) => {
-                self.protocol_layer.transmit_vendor_defined(objects).await?;
+            State::SendVdm(vdm) => {
+                self.protocol_layer.transmit_vendor_defined(vdm.clone()).await?;
 
                 State::Ready(false)
             }

@@ -2,6 +2,12 @@
 use byteorder::{ByteOrder, LittleEndian};
 use proc_bitfield::bitfield;
 
+/// Up to six data objects follow the VDM header.
+pub type VdmObjects = heapless::Vec<u32, 6>;
+
+/// A vendor defined message, including its header.
+pub type Vdm = (VdmHeader, VdmObjects);
+
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum VendorDataObject {
@@ -69,7 +75,7 @@ impl From<u8> for VdmCommandType {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum VdmCommand {
     DiscoverIdentity,
@@ -80,6 +86,8 @@ pub enum VdmCommand {
     Attention,
     DisplayPortStatus,
     DisplayPortConfig,
+    /// A command not defined here, including SVID-specific commands.
+    Unknown(u8),
 }
 
 impl From<VdmCommand> for u8 {
@@ -93,6 +101,7 @@ impl From<VdmCommand> for u8 {
             VdmCommand::Attention => 0x6,
             VdmCommand::DisplayPortStatus => 0x10,
             VdmCommand::DisplayPortConfig => 0x11,
+            VdmCommand::Unknown(raw) => raw,
         }
     }
 }
@@ -108,8 +117,7 @@ impl From<u8> for VdmCommand {
             0x06 => VdmCommand::Attention,
             0x10 => VdmCommand::DisplayPortStatus,
             0x11 => VdmCommand::DisplayPortConfig,
-            // TODO: Find document that explains what 0x12-0x1f are (DP_SID??)
-            _ => panic!("Cannot convert {} to VdmCommand", value), // Illegal values shall panic.
+            raw => VdmCommand::Unknown(raw),
         }
     }
 }
@@ -590,5 +598,28 @@ bitfield! {
 impl DisplayPortCapabilities {
     pub fn to_bytes(self, buf: &mut [u8]) {
         LittleEndian::write_u32(buf, self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol_layer::message::data::Data;
+    use crate::protocol_layer::message::{Message, Payload};
+
+    #[test]
+    fn vendor_command_and_all_six_vdos_round_trip() {
+        let mut wire = [0u8; 30];
+        wire[..6].copy_from_slice(&[0xaf, 0x71, 0x1f, 0x80, 0x34, 0x12]);
+        wire[29] = 0xab;
+        let msg = Message::from_bytes(&wire).unwrap();
+        let Some(Payload::Data(Data::VendorDefined((VdmHeader::Structured(header), ref vdos)))) = msg.payload else {
+            panic!()
+        };
+        assert_eq!(header.command(), VdmCommand::Unknown(0x1f));
+        assert_eq!(vdos.as_slice(), &[0, 0, 0, 0, 0, 0xab00_0000]);
+        let mut encoded = [0; 30];
+        assert_eq!(msg.to_bytes(&mut encoded), wire.len());
+        assert_eq!(encoded, wire);
     }
 }
