@@ -21,6 +21,10 @@ pub enum Event {
     RequestSinkCapabilities,
     /// Send a Discover Identity, Discover SVIDs or Discover Modes request to the port partner.
     /// Supply the structured initiator header. Each event starts one exchange on SOP.
+    ///
+    /// Per PD 3.2 Sec. 6.6.16.1, a PD 3.x source must hold Rp at `SinkTxNG` for
+    /// at least `tSinkTx` before initiating an AMS. The `Driver` trait does not expose Rp
+    /// control, so complete the wait before returning this event from [`DevicePolicyManager::get_event`].
     Discover(VdmHeaderStructured),
     /// Get the Remote DRP's Source capabilities
     RequestSourceCapabilities,

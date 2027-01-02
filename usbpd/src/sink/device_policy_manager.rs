@@ -46,7 +46,10 @@ pub enum Event {
     /// Request a certain power level.
     RequestPower(request::PowerSource),
     /// Send a vendor defined message, such as a DisplayPort Attention.
-    /// For PD 3.x, wait for `SinkTxOK` before returning this event from `get_event`.
+    ///
+    /// Per PD 3.2 Sec. 6.6.16.1, a PD 3.x sink must wait for Rp to indicate
+    /// `SinkTxOK` before initiating an AMS. The `Driver` trait does not expose Rp
+    /// sensing, so check Rp before returning this event from [`DevicePolicyManager::get_event`].
     SendVdm(Vdm),
     /// Indicate that a Vconn swap needs to be done
     RequestVconnSwap,
