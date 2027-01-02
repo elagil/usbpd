@@ -223,6 +223,10 @@ bitfield! {
 }
 
 impl VdmHeaderStructured {
+    pub(crate) fn is_response(self) -> bool {
+        !matches!(self.command_type(), VdmCommandType::InitiatorREQ)
+    }
+
     pub fn to_bytes(self, buf: &mut [u8]) {
         LittleEndian::write_u32(buf, self.0);
     }

@@ -610,3 +610,132 @@ async fn test_pr_swap_to_sink_startup_exits() {
         result
     );
 }
+
+#[tokio::test]
+async fn discovery_uses_the_source_message_counter_and_yields_to_requests() {
+    use super::VdmHeaderStructured;
+    let request = VdmHeaderStructured(0xff00_8001);
+    let mut pe = Source::new(DummyDriver::new(), DummySourceDevice, false);
+    for id in 0..4 {
+        pe.state = State::Discover(request);
+        simulate_sink_control_message(&mut pe, ControlMessageType::GoodCRC, id);
+        match id {
+            0 => (),
+            1 => simulate_sink_control_message(&mut pe, ControlMessageType::Reject, 0),
+            2 => simulate_sink_control_message(&mut pe, ControlMessageType::NotSupported, 1),
+            _ => simulate_sink_request(&mut pe, 2, true),
+        }
+        pe.run_step().await.unwrap();
+        let sent = pe.protocol_layer.driver().probe_transmitted_data();
+        assert_eq!(Message::from_bytes(&sent).unwrap().header.message_id(), id);
+        assert_eq!(&sent[2..6], &request.0.to_le_bytes());
+        if id == 3 {
+            assert!(matches!(pe.state, State::NegotiateCapability(_)));
+        } else {
+            assert!(matches!(pe.state, State::Ready));
+        }
+        if id != 0 {
+            pe.protocol_layer.driver().probe_transmitted_data();
+        }
+    }
+}
+
+#[tokio::test]
+async fn late_discovery_response_does_not_interrupt_power_negotiation() {
+    use super::{SpecificationRevision, VdmHeaderStructured};
+
+    for new_offer in [true, false] {
+        let mut pe = Source::new(DummyDriver::new(), DummySourceDevice, false);
+        pe.state = State::Discover(VdmHeaderStructured(0xff00_8001));
+        simulate_sink_control_message(&mut pe, ControlMessageType::GoodCRC, 0);
+        pe.run_step().await.unwrap();
+        assert!(matches!(pe.state, State::Ready));
+
+        if new_offer {
+            pe.state = State::SendCapabilities;
+            simulate_sink_control_message(&mut pe, ControlMessageType::GoodCRC, 1);
+        }
+        // Discover Identity NAK arrives after the response timer has elapsed.
+        let mut data = [0; 6];
+        Header::new_data(
+            get_sink_header_template().with_spec_revision(SpecificationRevision::R2_0),
+            Counter::new_from_value(CounterType::MessageId, 0),
+            DataMessageType::VendorDefined,
+            1,
+        )
+        .to_bytes(&mut data);
+        data[2..].copy_from_slice(&0xff00_8081u32.to_le_bytes());
+        pe.protocol_layer.driver().inject_received_data(&data);
+        simulate_sink_request(&mut pe, 1, false);
+        pe.run_step().await.unwrap();
+        if !new_offer {
+            assert!(matches!(pe.state, State::Ready), "{:?}", pe.state);
+            pe.run_step().await.unwrap();
+        }
+        assert!(matches!(pe.state, State::NegotiateCapability(_)), "{:?}", pe.state);
+    }
+}
+
+#[tokio::test]
+async fn discovery_reports_only_the_matching_reply() {
+    use super::{Event, Info, VdmHeaderStructured};
+    use crate::source::device_policy_manager::{DevicePolicyManager, DrpDevicePolicyManager, EprDevicePolicyManager};
+
+    struct Probe(Option<Info>);
+    impl DrpDevicePolicyManager for Probe {}
+    impl EprDevicePolicyManager for Probe {}
+    impl SourceDpm for Probe {}
+    impl DevicePolicyManager for Probe {
+        async fn get_event(&mut self) -> Event {
+            Event::Discover(VdmHeaderStructured(0xff01_a003))
+        }
+
+        async fn inform(&mut self, info: Info) {
+            self.0 = Some(info);
+        }
+    }
+
+    let mut pe = Source::new(DummyDriver::new(), Probe(None), false);
+    pe.state = State::Ready;
+    pe.run_step().await.unwrap();
+    simulate_sink_control_message(&mut pe, ControlMessageType::GoodCRC, 0);
+    let driver = pe.protocol_layer.driver();
+    // Wrong SVID, command and object position, then a matching Discover Modes ACK.
+    driver.inject_received_data(&[0x8f, 0x10, 0x43, 0xa0, 0x87, 0x80]);
+    driver.inject_received_data(&[0x8f, 0x12, 0x5f, 0xa0, 1, 0xff]);
+    driver.inject_received_data(&[0x8f, 0x14, 0x43, 0xa1, 1, 0xff]);
+    driver.inject_received_data(&[0x8f, 0x26, 0x43, 0xa0, 1, 0xff, 0x46, 0x1c, 0, 0x40]);
+    pe.run_step().await.unwrap();
+    assert!(matches!(pe.state, State::Ready));
+    let Some(Info::Discovery(Some((header, vdos)))) = pe.device_policy_manager.0 else {
+        panic!()
+    };
+    assert_eq!(header.0, 0xff01_a043);
+    assert_eq!(vdos.as_slice(), &[0x4000_1c46]);
+}
+
+#[tokio::test]
+async fn late_discovery_reply_does_not_complete_get_sink_cap() {
+    let mut pe = Source::new(DummyDriver::new(), DummySourceDevice, false);
+    pe.state = State::GetSinkCap;
+    simulate_sink_control_message(&mut pe, ControlMessageType::GoodCRC, 0);
+    let driver = pe.protocol_layer.driver();
+    // Late Discover Identity NAK followed by Sink_Capabilities.
+    driver.inject_received_data(&[0x8f, 0x10, 0x81, 0x80, 0, 0xff]);
+    driver.inject_received_data(&[0x84, 0x22, 0x2c, 0x91, 1, 0x26, 0x45, 0x91, 1, 0x99]);
+    pe.run_step().await.unwrap();
+    assert!(matches!(pe.state, State::Ready));
+    let driver = pe.protocol_layer.driver();
+    for expected in [
+        ControlMessageType::GetSinkCap,
+        ControlMessageType::GoodCRC,
+        ControlMessageType::GoodCRC,
+    ] {
+        let frame = driver.probe_transmitted_data();
+        assert_eq!(
+            Message::from_bytes(&frame).unwrap().header.message_type(),
+            MessageType::Control(expected)
+        );
+    }
+    assert!(!driver.has_transmitted_data());
+}

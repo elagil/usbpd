@@ -7,6 +7,7 @@ use core::future::Future;
 use crate::protocol_layer::message::data::request;
 use crate::protocol_layer::message::data::sink_capabilities::SinkCapabilities;
 use crate::protocol_layer::message::data::source_capabilities::SourceCapabilities;
+use crate::protocol_layer::message::data::vendor_defined::{VdmHeaderStructured, VdmObjects};
 use crate::{DataRole, SwapType};
 
 /// Events that the device policy manager can send to the policy engine.
@@ -18,6 +19,9 @@ pub enum Event {
     UpdatedSourceCapabilities,
     /// Get Sink capabilities
     RequestSinkCapabilities,
+    /// Send a Discover Identity, Discover SVIDs or Discover Modes request to the port partner.
+    /// Supply the structured initiator header. Each event starts one exchange on SOP.
+    Discover(VdmHeaderStructured),
     /// Get the Remote DRP's Source capabilities
     RequestSourceCapabilities,
     /// Indicate a Vconn swap needs to be done
@@ -41,6 +45,9 @@ pub enum Info {
     NotSupportedReceived,
     /// SPR Sink Capabilities
     SprSinkCapabilities(Option<SinkCapabilities>),
+    /// The matching ACK, NAK or BUSY response and its VDOs, or `None` if discovery
+    /// timed out, was declined or was interrupted by another exchange.
+    Discovery(Option<(VdmHeaderStructured, VdmObjects)>),
     /// EPR Sink Capabilities
     #[cfg(feature = "epr")]
     EprSinkCapabilities(Option<SinkCapabilities>),
