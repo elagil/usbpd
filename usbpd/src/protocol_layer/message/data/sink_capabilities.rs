@@ -231,6 +231,19 @@ pub enum SinkPowerDataObject {
     Battery(Battery),
     /// Variable voltage supply requirement.
     VariableSupply(VariableSupply),
+    /// A PDO whose format is not yet supported.
+    Unknown(u32),
+}
+
+impl From<u32> for SinkPowerDataObject {
+    fn from(raw: u32) -> Self {
+        match raw >> 30 {
+            0 => Self::FixedSupply(FixedSupply(raw)),
+            1 => Self::Battery(Battery(raw)),
+            2 => Self::VariableSupply(VariableSupply(raw)),
+            _ => Self::Unknown(raw),
+        }
+    }
 }
 
 impl SinkPowerDataObject {
@@ -240,6 +253,7 @@ impl SinkPowerDataObject {
             SinkPowerDataObject::FixedSupply(f) => f.0,
             SinkPowerDataObject::Battery(b) => b.0,
             SinkPowerDataObject::VariableSupply(v) => v.0,
+            SinkPowerDataObject::Unknown(raw) => *raw,
         }
     }
 }

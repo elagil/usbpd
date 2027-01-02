@@ -85,6 +85,20 @@ impl Data {
                     .map(|buf| source_capabilities::parse_raw_pdo(LittleEndian::read_u32(buf)))
                     .collect(),
             )),
+            DataMessageType::SinkCapabilities => {
+                let expected = message.header.num_objects() * PDO_SIZE;
+                if len != expected {
+                    return Err(super::ParseError::InvalidLength { expected, found: len });
+                }
+                Data::SinkCapabilities(sink_capabilities::SinkCapabilities(
+                    payload
+                        .as_chunks::<PDO_SIZE>()
+                        .0
+                        .iter()
+                        .map(|buf| LittleEndian::read_u32(buf).into())
+                        .collect(),
+                ))
+            }
             DataMessageType::Request => {
                 if len != 4 {
                     Data::Unknown
@@ -204,5 +218,31 @@ impl Data {
             }
             Self::VendorDefined(_) => unimplemented!(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sink_capabilities::SinkPowerDataObject::*;
+    use super::*;
+    use crate::protocol_layer::message::Message;
+
+    #[test]
+    fn sink_capabilities_preserve_order_and_unsupported_objects() {
+        let wire = [
+            0x44, 0x40, 0xc8, 0x90, 0x01, 0x26, 0, 0, 0, 0x40, 0x45, 0x91, 0x01, 0x99, 1, 0, 0, 0xc0,
+        ];
+        let msg = Message::from_bytes(&wire).unwrap();
+        let Some(Payload::Data(Data::SinkCapabilities(ref caps))) = msg.payload else {
+            panic!()
+        };
+        assert!(matches!(
+            caps.pdos(),
+            [FixedSupply(_), Battery(_), VariableSupply(_), Unknown(_)]
+        ));
+        let mut encoded = [0; 18];
+        assert_eq!(msg.to_bytes(&mut encoded), wire.len());
+        assert_eq!(encoded, wire);
+        assert!(Message::from_bytes(&wire[..14]).is_err());
     }
 }
